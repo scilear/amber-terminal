@@ -3,6 +3,8 @@
 // dvd.js, ee.js, anr.js), so the numbers the tests check are the numbers on screen.
 import { api, esc, px, pct, cls, big, num, date } from "../api.js";
 import { table, kv, sect, tabs, html, lineChart } from "../ui.js";
+import { sortableTable } from "../sortable-table.js";
+import { listArgs, listCommand, loadLists, chooseList, changeList, listManager } from "../named-lists.js";
 import { toSecurity, YELLOW } from "../securities.js";
 
 // Six line colours that read on black and don't look like the green and red of up and down.
@@ -458,18 +460,24 @@ export function parseHoldingsCsv(text) {
   };
 }
 
-const loadPort = async () => {
-  const s = await api.get("/api/state");
-  return Array.isArray(s?.amberPort) ? s.amberPort : [];
-};
-const savePort = (list) => api.put("/api/state", { amberPort: list });
-
 async function renderPort(ctx) {
-  let list = await loadPort().catch(() => []);
+  const parsed = listArgs(ctx.args);
+  const catalog = await loadLists("portfolio");
   if (!ctx.live()) return;
+  const selected = chooseList(catalog, parsed.id);
+  if (!selected) {
+    ctx.el.innerHTML = "";
+    ctx.el.append(html('<p class="err">This portfolio no longer exists. Choose PORT to open the default portfolio.</p>'));
+    return;
+  }
+  let list = selected.items;
+  const command = listCommand("PORT", selected.id);
+  setCmd(ctx, command);
+  ctx.setTitle(selected.name);
   const save = async (next, msg) => {
     try {
-      await savePort(next);
+      const result = await changeList("portfolio", { action: "items", id: selected.id, revision: selected.revision, items: next });
+      selected.revision = result.lists[selected.id].revision;
     } catch (e) {
       ctx.toast(`Couldn't save the portfolio: ${e.message}`, true);
       return false;
@@ -486,20 +494,20 @@ async function renderPort(ctx) {
     }
     return save(r.list, r.msg);
   };
-  const op = ctx.args[0];
+  const op = parsed.args[0];
   if (op && op !== "IMPORT") {
-    await change(op, ctx.args.slice(1));
+    await change(op, parsed.args.slice(1));
     if (!ctx.live()) return;
   }
   // The edit is done: keep it out of the saved layout and Back, so it can't run twice.
-  if (op) setCmd(ctx, "PORT");
+  if (op) setCmd(ctx, command);
   ctx.el.innerHTML = "";
   const form = html(
     `<form class="wform" autocomplete="off"><input class="sec" spellcheck="false" placeholder="Security: NVDA, VOD LN, BTC"><input style="width:80px" inputmode="decimal" placeholder="Shares"><input style="width:100px" inputmode="decimal" placeholder="Average cost"><button type="submit">Add or update</button><button type="button" data-import>Import CSV</button><span class="hint">PORT ADD NVDA 10 120, PORT DEL NVDA and PORT IMPORT work on the command line too.</span></form>`,
   );
   const box = document.createElement("div");
   const body = document.createElement("div");
-  ctx.el.append(form, box, body);
+  ctx.el.append(listManager(ctx, "portfolio", catalog, selected, id => ctx.go(listCommand("PORT", id))), form, box, body);
 
   const load = async () => {
     if (!list.length) {
@@ -514,11 +522,11 @@ async function renderPort(ctx) {
       );
       return;
     }
-    const d = await api.fn("eq-port");
+    const d = await api.fn("eq-port", { list: selected.id });
     if (!ctx.live()) return;
     const t = d.totals;
     body.innerHTML = "";
-    const holdings = table(
+    const holdings = sortableTable(
       d.holdings,
       [
         { key: "sec", label: "Security", left: true, lbl: true },
@@ -545,18 +553,12 @@ async function renderPort(ctx) {
           html: true,
         },
       ],
-      { onRow: (r) => ctx.go(r.sec) },
-    );
-    // The remove button, caught before the row's click opens the security.
-    holdings.addEventListener(
-      "click",
-      async (e) => {
-        if (!e.target.closest(".xbtn")) return;
-        e.stopPropagation();
-        const r = d.holdings[+e.target.closest("tr").dataset.i];
-        if (await change("DEL", r.sec.split(" "))) load();
+      {
+        onRow: r => ctx.go(r.sec),
+        initialSort: ctx.panel.portSort || { key: null, direction: "asc" },
+        onSort: sort => { ctx.panel.portSort = sort; },
+        onRemove: async r => { if (await change("DEL", r.sec.split(" "))) load(); },
       },
-      true,
     );
     body.append(
       html(
